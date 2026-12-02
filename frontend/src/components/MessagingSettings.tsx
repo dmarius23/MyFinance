@@ -178,6 +178,18 @@ export function WhatsAppProviderSection() {
     onError: (e) => setMsg({ err: e instanceof ApiError ? e.message : t("common.error") }),
   });
 
+  const disconnectMeta = useMutation({
+    mutationFn: messagingApi.disconnectMetaWhatsApp,
+    onSuccess: () => {
+      setForm({});
+      // Provider settings, template lists and the WhatsApp gates elsewhere in the app (read from /me).
+      void qc.invalidateQueries({ queryKey: ["messaging"] });
+      void qc.invalidateQueries({ queryKey: ["me"] });
+      setMsg({ ok: t("settings.msg.metaDisconnected") });
+    },
+    onError: (e) => setMsg({ err: e instanceof ApiError ? e.message : t("common.error") }),
+  });
+
   if (isLoading) return <div className="card"><p>{t("common.loading")}</p></div>;
   const twilio = mode === "TWILIO";
   const meta = mode === "META_CLOUD_API";
@@ -222,8 +234,6 @@ export function WhatsAppProviderSection() {
           <div style={{ display: "grid", gap: 8, padding: 12, border: "1px solid var(--border)", borderRadius: 8 }}>
             <strong>{connected ? t("settings.msg.metaConnected") : t("settings.msg.metaNotConnected")}</strong>
             <p style={hint}>{t("settings.msg.metaHelp")}</p>
-            {data?.metaWabaId && <span className="mono">WABA: {data.metaWabaId}</span>}
-            {data?.metaPhoneNumberId && <span className="mono">Phone ID: {data.metaPhoneNumberId}</span>}
             <button type="button" className="primary" disabled={startMeta.isPending}
               onClick={() => { setMsg({}); startMeta.mutate(); }}>
               {startMeta.isPending ? "…" : connected ? t("settings.msg.metaReconnect") : t("settings.msg.metaConnect")}
@@ -234,6 +244,16 @@ export function WhatsAppProviderSection() {
                 {testMeta.isPending ? "…" : t("settings.msg.testWhatsapp")}
               </button>
             )}
+            {connected && (
+              <button type="button" style={{ color: "var(--danger-fg)", borderColor: "var(--danger-bd)" }}
+                disabled={disconnectMeta.isPending}
+                onClick={() => {
+                  setMsg({});
+                  if (window.confirm(t("settings.msg.metaDisconnectConfirm"))) disconnectMeta.mutate();
+                }}>
+                {disconnectMeta.isPending ? "…" : t("settings.msg.metaDisconnect")}
+              </button>
+            )}
           </div>
         )}
         {!meta && <div>
@@ -242,7 +262,7 @@ export function WhatsAppProviderSection() {
           </button>
         </div>}
       </form>
-      {connectedFromCallback && <p style={okStyle}>{t("settings.msg.metaConnected")}</p>}
+      {connectedFromCallback && connected && <p style={okStyle}>{t("settings.msg.metaConnected")}</p>}
       {msg.err && <p style={errStyle}>{msg.err}</p>}
       {msg.ok && <p style={okStyle}>{msg.ok}</p>}
     </div>
