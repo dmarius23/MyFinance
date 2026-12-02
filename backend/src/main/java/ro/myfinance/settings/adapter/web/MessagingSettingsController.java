@@ -142,6 +142,12 @@ public class MessagingSettingsController {
         templates.delete(id);
     }
 
+    /** Disconnects Meta WhatsApp: stops its webhooks and erases the stored account IDs and token. */
+    @DeleteMapping("/whatsapp/meta")
+    public WhatsAppProviderResponse disconnectMetaWhatsApp() {
+        return WhatsAppProviderResponse.from(metaOnboarding.disconnect());
+    }
+
     @PostMapping("/whatsapp/meta/onboarding/complete")
     public WhatsAppProviderResponse completeMetaOnboarding(
             @Valid @RequestBody MetaOnboardingComplete request) {

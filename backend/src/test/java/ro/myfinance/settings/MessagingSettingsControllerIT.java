@@ -124,6 +124,56 @@ class MessagingSettingsControllerIT extends AbstractPostgresIT {
     }
 
     @Test
+    void disconnectingMetaErasesOnlyTheCallersConnection() throws Exception {
+        UUID tenantC = UUID.fromString("eeeeeeee-0000-0000-0000-0000000000c1");
+        UUID tenantD = UUID.fromString("eeeeeeee-0000-0000-0000-0000000000d1");
+        seedMetaProvider(tenantC);
+        seedMetaProvider(tenantD);
+
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .delete("/api/v1/settings/messaging/whatsapp/meta").with(admin(tenantC)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.mode").value("OFF"))
+                .andExpect(jsonPath("$.metaWabaId").doesNotExist())
+                .andExpect(jsonPath("$.hasMetaToken").value(false));
+
+        // The other firm's Meta connection is untouched.
+        mvc.perform(get("/api/v1/settings/messaging/whatsapp").with(admin(tenantD)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.mode").value("META_CLOUD_API"))
+                .andExpect(jsonPath("$.hasMetaToken").value(true));
+    }
+
+    @Test
+    void onlyAFirmAdminCanDisconnectMeta() throws Exception {
+        UUID tenant = UUID.fromString("eeeeeeee-0000-0000-0000-0000000000c2");
+        seedMetaProvider(tenant);
+        var employee = jwt().jwt(j -> j.subject(UUID.randomUUID().toString())
+                        .claim("tenant_id", tenant.toString()).claim("role", "EMPLOYEE"))
+                .authorities(new SimpleGrantedAuthority("ROLE_EMPLOYEE"));
+
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .delete("/api/v1/settings/messaging/whatsapp/meta").with(employee))
+                .andExpect(status().isForbidden());
+    }
+
+    private void seedMetaProvider(UUID tenant) {
+        seedTenant(tenant);
+        TenantContext.set(new TenantContext.Identity(tenant, UUID.randomUUID(), Role.TENANT_ADMIN, null));
+        try {
+            // An undecryptable token: the best-effort Meta unsubscribe fails, the disconnect must not.
+            jdbc.update("""
+                    insert into tenant_whatsapp_provider(tenant_id, mode, meta_waba_id, meta_phone_number_id,
+                        meta_access_token_enc, updated_at)
+                    values (?, 'META_CLOUD_API', '123456', '789', 'not-a-ciphertext', now())
+                    on conflict (tenant_id) do nothing
+                    """, tenant);
+        } finally {
+            TenantContext.clear();
+        }
+    }
+
+    @Test
     void oneTenantNeverSeesAnothersProviderConfig() throws Exception {
         seedTenant(TENANT_A);
         seedTenant(TENANT_B);

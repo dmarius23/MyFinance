@@ -7,6 +7,8 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -27,6 +29,7 @@ import ro.myfinance.common.web.NotFoundException;
 @Transactional
 public class MetaWhatsAppOnboardingService {
 
+    private static final Logger log = LoggerFactory.getLogger(MetaWhatsAppOnboardingService.class);
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final Duration STATE_TTL = Duration.ofMinutes(10);
 
@@ -145,6 +148,34 @@ public class MetaWhatsAppOnboardingService {
         provider.setMetaWabaId(waba);
         provider.setMetaPhoneNumberId(phone);
         provider.setMetaAccessTokenEnc(cipher.encrypt(token));
+        return providers.save(provider);
+    }
+
+    /**
+     * Disconnects the tenant's Meta WhatsApp account: stops its webhooks (best effort — a token that Meta
+     * already revoked must not keep the firm connected) and erases the stored IDs and encrypted token, so
+     * no further message can be sent until the firm connects again. Template mappings are kept; reconnecting
+     * the same account makes them usable again, and connecting a different one disables them.
+     */
+    public TenantWhatsAppProvider disconnect() {
+        UUID tenantId = TenantContext.tenantId()
+                .orElseThrow(() -> new IllegalStateException("No tenant bound"));
+        TenantWhatsAppProvider provider = providers.findById(tenantId)
+                .orElseGet(() -> new TenantWhatsAppProvider(tenantId));
+        if (provider.getMode() == TenantWhatsAppProvider.Mode.META_CLOUD_API
+                && provider.getMetaWabaId() != null && provider.getMetaAccessTokenEnc() != null) {
+            try {
+                meta.unsubscribeFromWaba(cipher.decrypt(provider.getMetaAccessTokenEnc()), provider.getMetaWabaId());
+            } catch (RuntimeException e) {
+                log.warn("[whatsapp:meta] tenant={} webhook unsubscription failed on disconnect: {}",
+                        tenantId, e.getClass().getSimpleName());
+            }
+        }
+        provider.setMode(TenantWhatsAppProvider.Mode.OFF);
+        provider.setMetaBusinessPortfolioId(null);
+        provider.setMetaWabaId(null);
+        provider.setMetaPhoneNumberId(null);
+        provider.setMetaAccessTokenEnc(null);
         return providers.save(provider);
     }
 

@@ -126,6 +126,22 @@ public class MetaWhatsAppOnboardingClient {
         }
     }
 
+    /** Stops Meta sending this app the WABA's webhooks (the reverse of {@link #subscribeToWaba}). */
+    public void unsubscribeFromWaba(String token, String wabaId) {
+        if (wabaId == null || !wabaId.matches("[0-9]+")) {
+            throw new IllegalArgumentException("Invalid Meta WABA ID");
+        }
+        try {
+            http.delete()
+                    .uri(graphBaseUrl + "/" + wabaId + "/subscribed_apps")
+                    .header("Authorization", "Bearer " + token)
+                    .retrieve()
+                    .toBodilessEntity();
+        } catch (RestClientResponseException e) {
+            throw rejected("webhook unsubscription", e);
+        }
+    }
+
     private JsonNode get(String token, String path) {
         try {
             String response = http.get().uri(graphBaseUrl + path)

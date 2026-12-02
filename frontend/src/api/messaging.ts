@@ -131,6 +131,9 @@ export const messagingApi = {
       method: "PUT",
       body: JSON.stringify(input),
     }),
+  /** Disconnects Meta WhatsApp: the server stops its webhooks and erases the stored IDs and token. */
+  disconnectMetaWhatsApp: () =>
+    api<WhatsAppProvider>("/api/v1/settings/messaging/whatsapp/meta", { method: "DELETE" }),
   startMetaOnboarding: () =>
     api<{ authorizationUrl: string; expiresAt: string }>(
       "/api/v1/settings/messaging/whatsapp/meta/onboarding",

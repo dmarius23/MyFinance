@@ -167,6 +167,48 @@ class MetaWhatsAppOnboardingServiceTest {
         verify(templates, never()).findAll();
     }
 
+    @Test
+    void disconnectUnsubscribesWebhooksAndErasesStoredCredentials() {
+        TenantWhatsAppProvider connected = connectedProvider();
+        when(providers.findById(TENANT)).thenReturn(Optional.of(connected));
+        when(providers.save(any(TenantWhatsAppProvider.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        TenantWhatsAppProvider saved = service().disconnect();
+
+        verify(meta).unsubscribeFromWaba("access-token", "123456");
+        assertThat(saved.getMode()).isEqualTo(TenantWhatsAppProvider.Mode.OFF);
+        assertThat(saved.getMetaWabaId()).isNull();
+        assertThat(saved.getMetaPhoneNumberId()).isNull();
+        assertThat(saved.getMetaBusinessPortfolioId()).isNull();
+        assertThat(saved.getMetaAccessTokenEnc()).isNull();
+        assertThat(saved.isSendable()).isFalse();
+    }
+
+    @Test
+    void disconnectStillErasesCredentialsWhenMetaRejectsTheUnsubscribe() {
+        when(providers.findById(TENANT)).thenReturn(Optional.of(connectedProvider()));
+        when(providers.save(any(TenantWhatsAppProvider.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+        org.mockito.Mockito.doThrow(new ConflictException("token revoked"))
+                .when(meta).unsubscribeFromWaba(any(), any());
+
+        TenantWhatsAppProvider saved = service().disconnect();
+
+        assertThat(saved.getMode()).isEqualTo(TenantWhatsAppProvider.Mode.OFF);
+        assertThat(saved.getMetaAccessTokenEnc()).isNull();
+    }
+
+    private static TenantWhatsAppProvider connectedProvider() {
+        TenantWhatsAppProvider p = new TenantWhatsAppProvider(TENANT);
+        p.setMode(TenantWhatsAppProvider.Mode.META_CLOUD_API);
+        p.setMetaBusinessPortfolioId("business");
+        p.setMetaWabaId("123456");
+        p.setMetaPhoneNumberId("789");
+        p.setMetaAccessTokenEnc(new SecretCipher(testKey()).encrypt("access-token"));
+        return p;
+    }
+
     private static TenantWhatsAppTemplate approvedMapping() {
         TenantWhatsAppTemplate t = new TenantWhatsAppTemplate(TENANT, EmailKind.TAX, MessageTemplateKind.TAX,
                 "ro_RO", "tax_notice", TenantWhatsAppTemplate.Category.UTILITY, "1", null);
