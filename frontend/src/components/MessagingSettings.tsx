@@ -222,8 +222,6 @@ export function WhatsAppProviderSection() {
           <div style={{ display: "grid", gap: 8, padding: 12, border: "1px solid var(--border)", borderRadius: 8 }}>
             <strong>{connected ? t("settings.msg.metaConnected") : t("settings.msg.metaNotConnected")}</strong>
             <p style={hint}>{t("settings.msg.metaHelp")}</p>
-            {data?.metaWabaId && <span className="mono">WABA: {data.metaWabaId}</span>}
-            {data?.metaPhoneNumberId && <span className="mono">Phone ID: {data.metaPhoneNumberId}</span>}
             <button type="button" className="primary" disabled={startMeta.isPending}
               onClick={() => { setMsg({}); startMeta.mutate(); }}>
               {startMeta.isPending ? "…" : connected ? t("settings.msg.metaReconnect") : t("settings.msg.metaConnect")}
