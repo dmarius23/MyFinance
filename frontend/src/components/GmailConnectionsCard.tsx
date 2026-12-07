@@ -6,6 +6,7 @@ import { gmailApi, type GmailConnection, type GmailSyncResult } from "../api/gma
 import { ApiError } from "../lib/apiClient";
 import { useSyncTracker } from "./SyncTracker";
 import { gmailFinishedNote } from "../lib/gmailStatus";
+import { GmailInvoicePeriodSetting } from "./GmailInvoicePeriodSetting";
 
 const queryKey = ["gmail-connections"];
 
@@ -235,6 +236,8 @@ export function GmailConnectionsCard() {
           </button>
         </div>
       )}
+
+      <GmailInvoicePeriodSetting />
     </div>
   );
 }
