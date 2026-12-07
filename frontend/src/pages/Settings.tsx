@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { ApiError } from "../lib/apiClient";
 import { settingsApi, type TreasuryAccount, type TreasuryIbans } from "../api/settings";
 
@@ -26,7 +26,6 @@ export function Settings() {
       <div className="card">
         <h1 style={{ marginTop: 0 }}>{t("nav.settings")}</h1>
       </div>
-      <InvoicePeriodSection />
       <RatesSection />
       <TreasurySection />
       <LogsSection />
@@ -49,52 +48,6 @@ function LogsSection() {
         <p role="alert" style={{ color: "#b91c1c", fontSize: 12.5 }}>
           {dl.error instanceof ApiError ? dl.error.message : t("common.error")}
         </p>
-      )}
-    </div>
-  );
-}
-
-function InvoicePeriodSection() {
-  const { t } = useTranslation();
-  const qc = useQueryClient();
-  const settings = useQuery({ queryKey: ["settings"], queryFn: settingsApi.get });
-  const mode = settings.data?.invoicePeriodMode ?? "INVOICE_DATE";
-  const save = useMutation({
-    mutationFn: (value: typeof mode) => settingsApi.updateInvoicePeriodMode(value),
-    onSuccess: (updated) => qc.setQueryData(["settings"], updated),
-  });
-
-  return (
-    <div className="card">
-      <h2 style={{ marginTop: 0 }}>{t("settings.invoicePeriodTitle")}</h2>
-      <p style={hint}>{t("settings.invoicePeriodHint")}</p>
-      {settings.isLoading ? <p>{t("common.loading")}</p> : (
-        <div style={{ display: "grid", gap: 6, maxWidth: 560 }}>
-          <span>{t("settings.invoicePeriodMode")}</span>
-          <div role="group" aria-label={t("settings.invoicePeriodMode")}
-            style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            {([
-              ["INVOICE_DATE", t("settings.invoicePeriodByDate")],
-              ["PREVIOUS_MONTH", t("settings.invoicePeriodPreviousMonth")],
-            ] as const).map(([value, label]) => {
-              const active = mode === value;
-              return (
-                <button key={value} type="button" disabled={save.isPending}
-                  aria-pressed={active} onClick={() => save.mutate(value)}
-                  style={{ border: `1px solid ${active ? "var(--accent, #0f766e)" : "var(--border)"}`,
-                    background: active ? "var(--accent, #0f766e)" : "var(--surface)",
-                    color: active ? "#fff" : "var(--text-primary)", fontWeight: active ? 700 : 500 }}>
-                  {label}
-                </button>
-              );
-            })}
-          </div>
-          {save.isError && (
-            <span style={{ color: "#b91c1c", fontSize: 12.5 }}>
-              {save.error instanceof ApiError ? save.error.message : t("common.error")}
-            </span>
-          )}
-        </div>
       )}
     </div>
   );
