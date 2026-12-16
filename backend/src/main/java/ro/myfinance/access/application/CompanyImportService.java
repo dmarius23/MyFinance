@@ -14,7 +14,8 @@ import ro.myfinance.common.web.ConflictException;
 
 /**
  * Bulk-onboards companies from an accountant's CSV. Each row creates a company (validated exactly like the
- * create form) and, if a representative email is present, invites that representative. Import is
+ * create form) and invites the representative(s) the row carries — a primary ({@code rep_*}) and an
+ * optional second one ({@code sec_rep_*}). Import is
  * <b>partial</b>: valid non-duplicate rows are committed independently, invalid/duplicate rows are skipped
  * and reported. Lives in {@code access} because a row spans company creation + representative invite (and
  * {@code access} already depends on {@code company}), avoiding a module cycle.
@@ -26,6 +27,18 @@ public class CompanyImportService {
     private static final Pattern EMAIL = Pattern.compile("[^@\\s]+@[^@\\s]+\\.[^@\\s]+");
     /** Canonical column keys (header cells are normalized to letters-only lowercase before matching). */
     private static final List<String> REQUIRED = List.of("name", "cui", "residence", "vat", "taxregime");
+    /**
+     * Representative slots a row may carry, in order. Each is optional and attempted only when its email
+     * cell is non-blank, so a company with a single representative just leaves the second slot empty.
+     * Accepting a third would be one more entry here — header cells are normalized to letters-only
+     * lowercase, so {@code sec_rep_email} and {@code Sec Rep Email} both match {@code secrepemail}.
+     */
+    private static final List<RepSlot> REP_SLOTS = List.of(
+            new RepSlot("repname", "repemail", "repphone", "representative"),
+            new RepSlot("secrepname", "secrepemail", "secrepphone", "second representative"));
+
+    /** One representative slot: its three column keys plus the label used in the per-row report. */
+    private record RepSlot(String nameKey, String emailKey, String phoneKey, String label) {}
 
     private final CompanyService companies;
     private final RepresentativeService representatives;
@@ -65,7 +78,7 @@ public class CompanyImportService {
     private RowResult importRow(int line, List<String> r, Map<String, Integer> col) {
         String name = cell(r, col, "name");
         String cui = cell(r, col, "cui").toUpperCase(Locale.ROOT);
-        String repEmail = cell(r, col, "repemail");
+        boolean anyRepEmail = REP_SLOTS.stream().anyMatch(s -> !cell(r, col, s.emailKey()).isBlank());
         Company company;
         boolean existed;
         try {
@@ -87,7 +100,7 @@ public class CompanyImportService {
             // Company already exists. If the row also carries a representative, back-fill it onto the
             // existing company (so re-importing the same CSV attaches reps that a prior import missed);
             // otherwise just skip the duplicate.
-            if (repEmail.isBlank()) {
+            if (!anyRepEmail) {
                 return new RowResult(line, name, Status.SKIPPED, dup.getMessage());
             }
             company = companies.findByCui(cui).orElse(null);
@@ -102,26 +115,38 @@ public class CompanyImportService {
         Status status = existed ? Status.SKIPPED : Status.CREATED;
         String base = existed ? "Company already existed" : "Company created";
 
-        // Invite the representative if one is given (soft-fail: never lose the company/row over the rep).
-        if (repEmail.isBlank()) {
+        // Invite each representative the row carries. Soft-fail per slot: one bad entry must never cost
+        // us the company, nor the other representative.
+        List<String> notes = new ArrayList<>();
+        for (RepSlot slot : REP_SLOTS) {
+            String repEmail = cell(r, col, slot.emailKey());
+            if (repEmail.isBlank()) {
+                continue; // slot left empty — the usual case for the second one
+            }
+            String repName = cell(r, col, slot.nameKey());
+            if (repName.isBlank() || !EMAIL.matcher(repEmail).matches()) {
+                notes.add(slot.label() + " skipped — invalid name/email");
+                continue;
+            }
+            // Phone is best-effort: normalized to national form, dropped (null) if unrecognized — a bad
+            // phone must never cost us the representative.
+            String repPhone = normPhone(cell(r, col, slot.phoneKey()));
+            try {
+                // Bulk import: provision WITHOUT an invite email — the provider rate-limits invite
+                // emails, which would otherwise drop every representative after the first. The rep lands
+                // in PENDING_INVITE so the accountant can see who still needs one ("Send invite").
+                representatives.inviteRepresentative(company.getId(), repName, repEmail, repPhone, false);
+                if (existed) {
+                    notes.add(slot.label() + " added");
+                }
+            } catch (RuntimeException e) {
+                notes.add(slot.label() + " — " + e.getMessage());
+            }
+        }
+        if (notes.isEmpty()) {
             return new RowResult(line, name, status, existed ? base : null);
         }
-        String repName = cell(r, col, "repname");
-        if (repName.isBlank() || !EMAIL.matcher(repEmail).matches()) {
-            return new RowResult(line, name, status, base + "; representative skipped — invalid name/email");
-        }
-        // Phone is best-effort: normalized to national form, dropped (null) if unrecognized — a bad phone
-        // must never cost us the representative.
-        String repPhone = normPhone(cell(r, col, "repphone"));
-        try {
-            // Bulk import: provision WITHOUT an invite email — the provider rate-limits invite emails,
-            // which would otherwise drop every representative after the first. The rep lands in
-            // PENDING_INVITE so the accountant can see who still has to be sent one ("Send invite").
-            representatives.inviteRepresentative(company.getId(), repName, repEmail, repPhone, false);
-        } catch (RuntimeException e) {
-            return new RowResult(line, name, status, base + "; representative — " + e.getMessage());
-        }
-        return new RowResult(line, name, status, existed ? base + "; representative added" : null);
+        return new RowResult(line, name, status, base + "; " + String.join("; ", notes));
     }
 
     /**

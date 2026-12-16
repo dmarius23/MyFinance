@@ -145,4 +145,84 @@ class CompanyImportServiceTest {
         verify(reps, org.mockito.Mockito.never())
                 .inviteRepresentative(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyBoolean());
     }
+
+    @Test
+    void importsBothRepresentativesWhenTheSecondSlotIsFilled() {
+        Company c = mock(Company.class);
+        UUID cid = UUID.randomUUID();
+        when(c.getId()).thenReturn(cid);
+        when(companies.create(any(), any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(c);
+
+        var res = svc.importCsv(csv("""
+                name;cui;residence;vat;tax_regime;rep_name;rep_email;rep_phone;sec_rep_name;sec_rep_email;sec_rep_phone
+                ACME SRL;RO12345678;Cluj;platitor;micro;Ion Pop;ion@acme.ro;0712345678;Maria Ion;maria@acme.ro;722333444
+                """));
+
+        assertThat(res.created()).isEqualTo(1);
+        verify(reps).inviteRepresentative(eq(cid), eq("Ion Pop"), eq("ion@acme.ro"), eq("0712345678"), eq(false));
+        // The second slot goes through the same normalization — bare 9-digit phone becomes national form.
+        verify(reps).inviteRepresentative(eq(cid), eq("Maria Ion"), eq("maria@acme.ro"), eq("0722333444"), eq(false));
+        // Nothing noteworthy happened, so the row stays clean in the report.
+        assertThat(res.rows().get(0).message()).isNull();
+    }
+
+    @Test
+    void ignoresBlankSecondRepresentativeColumns() {
+        Company c = mock(Company.class);
+        UUID cid = UUID.randomUUID();
+        when(c.getId()).thenReturn(cid);
+        when(companies.create(any(), any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(c);
+
+        var res = svc.importCsv(csv("""
+                name;cui;residence;vat;tax_regime;rep_name;rep_email;rep_phone;sec_rep_name;sec_rep_email;sec_rep_phone
+                ACME SRL;RO12345678;Cluj;platitor;micro;Ion Pop;ion@acme.ro;0712345678;;;
+                """));
+
+        assertThat(res.created()).isEqualTo(1);
+        verify(reps).inviteRepresentative(eq(cid), eq("Ion Pop"), eq("ion@acme.ro"), eq("0712345678"), eq(false));
+        verify(reps, org.mockito.Mockito.times(1)).inviteRepresentative(any(), any(), any(), any(),
+                org.mockito.ArgumentMatchers.anyBoolean());
+        assertThat(res.rows().get(0).message()).isNull();
+    }
+
+    @Test
+    void keepsTheFirstRepresentativeWhenTheSecondIsInvalid() {
+        Company c = mock(Company.class);
+        UUID cid = UUID.randomUUID();
+        when(c.getId()).thenReturn(cid);
+        when(companies.create(any(), any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(c);
+
+        var res = svc.importCsv(csv("""
+                name;cui;residence;vat;tax_regime;rep_name;rep_email;rep_phone;sec_rep_name;sec_rep_email;sec_rep_phone
+                ACME SRL;RO12345678;Cluj;platitor;micro;Ion Pop;ion@acme.ro;0712345678;Maria Ion;not-an-email;0722333444
+                """));
+
+        assertThat(res.created()).isEqualTo(1);
+        verify(reps).inviteRepresentative(eq(cid), eq("Ion Pop"), eq("ion@acme.ro"), eq("0712345678"), eq(false));
+        verify(reps, org.mockito.Mockito.times(1)).inviteRepresentative(any(), any(), any(), any(),
+                org.mockito.ArgumentMatchers.anyBoolean());
+        assertThat(res.rows().get(0).message()).contains("second representative skipped");
+    }
+
+    @Test
+    void backfillsASecondRepresentativeOntoAnExistingCompany() {
+        Company existing = mock(Company.class);
+        UUID cid = UUID.randomUUID();
+        when(existing.getId()).thenReturn(cid);
+        when(companies.create(any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenThrow(new ConflictException("A company with CUI RO12345678 already exists"));
+        when(companies.findByCui("RO12345678")).thenReturn(java.util.Optional.of(existing));
+
+        // Only the second slot is filled: the company exists and already has its primary representative.
+        var res = svc.importCsv(csv("""
+                name;cui;residence;vat;tax_regime;rep_name;rep_email;rep_phone;sec_rep_name;sec_rep_email;sec_rep_phone
+                ACME SRL;RO12345678;Cluj;platitor;micro;;;;Maria Ion;maria@acme.ro;0722333444
+                """));
+
+        assertThat(res.created()).isZero();
+        assertThat(res.skipped()).isEqualTo(1);
+        verify(reps).inviteRepresentative(eq(cid), eq("Maria Ion"), eq("maria@acme.ro"), eq("0722333444"), eq(false));
+        assertThat(res.rows()).anyMatch(x -> x.status() == Status.SKIPPED
+                && x.message().contains("second representative added"));
+    }
 }

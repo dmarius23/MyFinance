@@ -5,9 +5,11 @@ import { companiesApi, type ImportResult, type ImportRowResult } from "../api/co
 import { ApiError } from "../lib/apiClient";
 
 const TEMPLATE =
-  "name;cui;type;residence;vat;tax_regime;has_employees;rep_name;rep_email;rep_phone\n" +
-  "ACME SRL;RO12345678;SRL;Cluj-Napoca;platitor;micro;da;Ion Popescu;ion@acme.ro;0712345678\n" +
-  "BETA SRL;18547290;SRL;București;neplatitor;profit;nu;;;\n";
+  "name;cui;type;residence;vat;tax_regime;has_employees;" +
+  "rep_name;rep_email;rep_phone;sec_rep_name;sec_rep_email;sec_rep_phone\n" +
+  "ACME SRL;RO12345678;SRL;Cluj-Napoca;platitor;micro;da;" +
+  "Ion Popescu;ion@acme.ro;0712345678;Maria Ionescu;maria@acme.ro;0722333444\n" +
+  "BETA SRL;18547290;SRL;București;neplatitor;profit;nu;;;;;;\n";
 
 /** Bulk-import companies from a CSV (firm staff). Shows a per-row report; partial import. */
 export function ImportCompaniesModal({ onClose }: { onClose: () => void }) {
