@@ -1,22 +1,34 @@
 package ro.myfinance.access.application;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
+import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.DataFormatter;
+import org.apache.poi.ss.usermodel.FormulaEvaluator;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.ss.usermodel.WorkbookFactory;
 import org.springframework.stereotype.Service;
 import ro.myfinance.company.application.CompanyService;
 import ro.myfinance.company.domain.Company;
 import ro.myfinance.common.web.ConflictException;
 
 /**
- * Bulk-onboards companies from an accountant's CSV. Each row creates a company (validated exactly like the
- * create form) and, if a representative email is present, invites that representative. Import is
- * <b>partial</b>: valid non-duplicate rows are committed independently, invalid/duplicate rows are skipped
- * and reported. Lives in {@code access} because a row spans company creation + representative invite (and
+ * Bulk-onboards companies from an accountant's CSV or Excel (.xlsx) file — both are read into the same
+ * row/cell grid, so the two formats share one code path from the header row on. Each row creates a
+ * company (validated exactly like the create form) and invites the representative(s) the row carries — a
+ * primary ({@code rep_*}) and an optional second one ({@code sec_rep_*}). Import is <b>partial</b>: valid
+ * non-duplicate rows are committed independently, invalid/duplicate rows are skipped and reported. Lives
+ * in {@code access} because a row spans company creation + representative invite (and
  * {@code access} already depends on {@code company}), avoiding a module cycle.
  */
 @Service
@@ -26,6 +38,21 @@ public class CompanyImportService {
     private static final Pattern EMAIL = Pattern.compile("[^@\\s]+@[^@\\s]+\\.[^@\\s]+");
     /** Canonical column keys (header cells are normalized to letters-only lowercase before matching). */
     private static final List<String> REQUIRED = List.of("name", "cui", "residence", "vat", "taxregime");
+    /**
+     * Representative slots a row may carry, in order. Each is optional and attempted only when its email
+     * cell is non-blank, so a company with a single representative just leaves the second slot empty.
+     * Accepting a third would be one more entry here — header cells are normalized to letters-only
+     * lowercase, so {@code sec_rep_email} and {@code Sec Rep Email} both match {@code secrepemail}.
+     */
+    private static final List<RepSlot> REP_SLOTS = List.of(
+            new RepSlot("repname", "repemail", "repphone", "representative"),
+            new RepSlot("secrepname", "secrepemail", "secrepphone", "second representative"));
+
+    /** One representative slot: its three column keys plus the label used in the per-row report. */
+    private record RepSlot(String nameKey, String emailKey, String phoneKey, String label) {}
+
+    /** First bytes of every .xlsx file — it is a zip ("PK\03\04"). We sniff content, never the file name. */
+    private static final byte[] XLSX_MAGIC = {0x50, 0x4B, 0x03, 0x04};
 
     private final CompanyService companies;
     private final RepresentativeService representatives;
@@ -42,10 +69,13 @@ public class CompanyImportService {
 
     public record ImportResult(int total, int created, int skipped, int invalid, List<RowResult> rows) {}
 
-    public ImportResult importCsv(byte[] csv) {
-        List<List<String>> rows = parse(new String(csv, StandardCharsets.UTF_8));
+    /** Imports a CSV or .xlsx upload; the format is detected from the bytes, not from the file name. */
+    public ImportResult importFile(byte[] content) {
+        List<List<String>> rows = isXlsx(content)
+                ? parseXlsx(content)
+                : parse(new String(content, StandardCharsets.UTF_8));
         if (rows.isEmpty()) {
-            throw new IllegalArgumentException("The CSV is empty");
+            throw new IllegalArgumentException("The file is empty");
         }
         Map<String, Integer> col = header(rows.get(0));
         List<RowResult> out = new ArrayList<>();
@@ -65,7 +95,7 @@ public class CompanyImportService {
     private RowResult importRow(int line, List<String> r, Map<String, Integer> col) {
         String name = cell(r, col, "name");
         String cui = cell(r, col, "cui").toUpperCase(Locale.ROOT);
-        String repEmail = cell(r, col, "repemail");
+        boolean anyRepEmail = REP_SLOTS.stream().anyMatch(s -> !cell(r, col, s.emailKey()).isBlank());
         Company company;
         boolean existed;
         try {
@@ -87,7 +117,7 @@ public class CompanyImportService {
             // Company already exists. If the row also carries a representative, back-fill it onto the
             // existing company (so re-importing the same CSV attaches reps that a prior import missed);
             // otherwise just skip the duplicate.
-            if (repEmail.isBlank()) {
+            if (!anyRepEmail) {
                 return new RowResult(line, name, Status.SKIPPED, dup.getMessage());
             }
             company = companies.findByCui(cui).orElse(null);
@@ -102,26 +132,38 @@ public class CompanyImportService {
         Status status = existed ? Status.SKIPPED : Status.CREATED;
         String base = existed ? "Company already existed" : "Company created";
 
-        // Invite the representative if one is given (soft-fail: never lose the company/row over the rep).
-        if (repEmail.isBlank()) {
+        // Invite each representative the row carries. Soft-fail per slot: one bad entry must never cost
+        // us the company, nor the other representative.
+        List<String> notes = new ArrayList<>();
+        for (RepSlot slot : REP_SLOTS) {
+            String repEmail = cell(r, col, slot.emailKey());
+            if (repEmail.isBlank()) {
+                continue; // slot left empty — the usual case for the second one
+            }
+            String repName = cell(r, col, slot.nameKey());
+            if (repName.isBlank() || !EMAIL.matcher(repEmail).matches()) {
+                notes.add(slot.label() + " skipped — invalid name/email");
+                continue;
+            }
+            // Phone is best-effort: normalized to national form, dropped (null) if unrecognized — a bad
+            // phone must never cost us the representative.
+            String repPhone = normPhone(cell(r, col, slot.phoneKey()));
+            try {
+                // Bulk import: provision WITHOUT an invite email — the provider rate-limits invite
+                // emails, which would otherwise drop every representative after the first. The rep lands
+                // in PENDING_INVITE so the accountant can see who still needs one ("Send invite").
+                representatives.inviteRepresentative(company.getId(), repName, repEmail, repPhone, false);
+                if (existed) {
+                    notes.add(slot.label() + " added");
+                }
+            } catch (RuntimeException e) {
+                notes.add(slot.label() + " — " + e.getMessage());
+            }
+        }
+        if (notes.isEmpty()) {
             return new RowResult(line, name, status, existed ? base : null);
         }
-        String repName = cell(r, col, "repname");
-        if (repName.isBlank() || !EMAIL.matcher(repEmail).matches()) {
-            return new RowResult(line, name, status, base + "; representative skipped — invalid name/email");
-        }
-        // Phone is best-effort: normalized to national form, dropped (null) if unrecognized — a bad phone
-        // must never cost us the representative.
-        String repPhone = normPhone(cell(r, col, "repphone"));
-        try {
-            // Bulk import: provision WITHOUT an invite email — the provider rate-limits invite emails,
-            // which would otherwise drop every representative after the first. The rep lands in
-            // PENDING_INVITE so the accountant can see who still has to be sent one ("Send invite").
-            representatives.inviteRepresentative(company.getId(), repName, repEmail, repPhone, false);
-        } catch (RuntimeException e) {
-            return new RowResult(line, name, status, base + "; representative — " + e.getMessage());
-        }
-        return new RowResult(line, name, status, existed ? base + "; representative added" : null);
+        return new RowResult(line, name, status, base + "; " + String.join("; ", notes));
     }
 
     /**
@@ -192,7 +234,7 @@ public class CompanyImportService {
         }
         List<String> missing = REQUIRED.stream().filter(k -> !col.containsKey(k)).toList();
         if (!missing.isEmpty()) {
-            throw new IllegalArgumentException("CSV is missing required columns: " + String.join(", ", missing));
+            throw new IllegalArgumentException("File is missing required columns: " + String.join(", ", missing));
         }
         return col;
     }
@@ -204,6 +246,43 @@ public class CompanyImportService {
     private static String cell(List<String> row, Map<String, Integer> col, String key) {
         Integer i = col.get(key);
         return (i == null || i >= row.size() || row.get(i) == null) ? "" : row.get(i).trim();
+    }
+
+    private static boolean isXlsx(byte[] content) {
+        if (content.length < XLSX_MAGIC.length) {
+            return false;
+        }
+        return Arrays.equals(content, 0, XLSX_MAGIC.length, XLSX_MAGIC, 0, XLSX_MAGIC.length);
+    }
+
+    /**
+     * Reads the first sheet of a workbook into the same grid the CSV parser produces. Cells are taken as
+     * the text Excel shows (DataFormatter), so a CUI or phone typed as a number arrives as "18547290" and
+     * not "1.8547290E7"; formulas are evaluated. Rows are walked by index rather than with the sheet's
+     * iterator (which skips empty rows), so a gap in the sheet keeps every later row's reported number
+     * aligned with the row the accountant sees in Excel.
+     */
+    private static List<List<String>> parseXlsx(byte[] content) {
+        try (Workbook wb = WorkbookFactory.create(new ByteArrayInputStream(content))) {
+            Sheet sheet = wb.getSheetAt(0);
+            DataFormatter cells = new DataFormatter(Locale.ROOT);
+            FormulaEvaluator formulas = wb.getCreationHelper().createFormulaEvaluator();
+            List<List<String>> rows = new ArrayList<>();
+            for (int i = 0; i <= sheet.getLastRowNum(); i++) {
+                Row row = sheet.getRow(i);
+                List<String> values = new ArrayList<>();
+                for (int c = 0; row != null && c < row.getLastCellNum(); c++) {
+                    Cell cell = row.getCell(c);
+                    values.add(cell == null ? "" : cells.formatCellValue(cell, formulas).trim());
+                }
+                rows.add(values); // blank rows are kept so row numbers match, then skipped like blank lines
+            }
+            return rows;
+        } catch (IOException | RuntimeException e) {
+            // Password-protected, corrupt, .xls or anything else POI cannot open: one clear 400, not a 500.
+            throw new IllegalArgumentException(
+                    "Could not read the spreadsheet — save it as .xlsx (or CSV) and try again", e);
+        }
     }
 
     /** Split CSV text into rows of fields. Delimiter auto-detected (; or ,); double-quoted fields honoured. */
