@@ -10,7 +10,10 @@ import org.springframework.web.multipart.MultipartFile;
 import ro.myfinance.access.application.CompanyImportService;
 import ro.myfinance.access.application.CompanyImportService.ImportResult;
 
-/** Bulk company onboarding from a CSV (firm staff only). Partial import — see {@link CompanyImportService}. */
+/**
+ * Bulk company onboarding from a CSV or Excel (.xlsx) upload (firm staff only). Partial import — see
+ * {@link CompanyImportService}.
+ */
 @RestController
 @PreAuthorize("hasAnyRole('TENANT_ADMIN', 'EMPLOYEE')")
 public class CompanyImportController {
@@ -22,12 +25,12 @@ public class CompanyImportController {
     }
 
     @PostMapping("/api/v1/companies/import")
-    public ImportResult importCsv(@RequestParam("file") MultipartFile file) {
+    public ImportResult importCompanies(@RequestParam("file") MultipartFile file) {
         if (file.isEmpty()) {
             throw new IllegalArgumentException("No file uploaded");
         }
         try {
-            return service.importCsv(file.getBytes());
+            return service.importFile(file.getBytes());
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

@@ -1,23 +1,34 @@
 package ro.myfinance.access.application;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
+import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.DataFormatter;
+import org.apache.poi.ss.usermodel.FormulaEvaluator;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.ss.usermodel.WorkbookFactory;
 import org.springframework.stereotype.Service;
 import ro.myfinance.company.application.CompanyService;
 import ro.myfinance.company.domain.Company;
 import ro.myfinance.common.web.ConflictException;
 
 /**
- * Bulk-onboards companies from an accountant's CSV. Each row creates a company (validated exactly like the
- * create form) and invites the representative(s) the row carries — a primary ({@code rep_*}) and an
- * optional second one ({@code sec_rep_*}). Import is
- * <b>partial</b>: valid non-duplicate rows are committed independently, invalid/duplicate rows are skipped
- * and reported. Lives in {@code access} because a row spans company creation + representative invite (and
+ * Bulk-onboards companies from an accountant's CSV or Excel (.xlsx) file — both are read into the same
+ * row/cell grid, so the two formats share one code path from the header row on. Each row creates a
+ * company (validated exactly like the create form) and invites the representative(s) the row carries — a
+ * primary ({@code rep_*}) and an optional second one ({@code sec_rep_*}). Import is <b>partial</b>: valid
+ * non-duplicate rows are committed independently, invalid/duplicate rows are skipped and reported. Lives
+ * in {@code access} because a row spans company creation + representative invite (and
  * {@code access} already depends on {@code company}), avoiding a module cycle.
  */
 @Service
@@ -40,6 +51,9 @@ public class CompanyImportService {
     /** One representative slot: its three column keys plus the label used in the per-row report. */
     private record RepSlot(String nameKey, String emailKey, String phoneKey, String label) {}
 
+    /** First bytes of every .xlsx file — it is a zip ("PK\03\04"). We sniff content, never the file name. */
+    private static final byte[] XLSX_MAGIC = {0x50, 0x4B, 0x03, 0x04};
+
     private final CompanyService companies;
     private final RepresentativeService representatives;
 
@@ -55,10 +69,13 @@ public class CompanyImportService {
 
     public record ImportResult(int total, int created, int skipped, int invalid, List<RowResult> rows) {}
 
-    public ImportResult importCsv(byte[] csv) {
-        List<List<String>> rows = parse(new String(csv, StandardCharsets.UTF_8));
+    /** Imports a CSV or .xlsx upload; the format is detected from the bytes, not from the file name. */
+    public ImportResult importFile(byte[] content) {
+        List<List<String>> rows = isXlsx(content)
+                ? parseXlsx(content)
+                : parse(new String(content, StandardCharsets.UTF_8));
         if (rows.isEmpty()) {
-            throw new IllegalArgumentException("The CSV is empty");
+            throw new IllegalArgumentException("The file is empty");
         }
         Map<String, Integer> col = header(rows.get(0));
         List<RowResult> out = new ArrayList<>();
@@ -217,7 +234,7 @@ public class CompanyImportService {
         }
         List<String> missing = REQUIRED.stream().filter(k -> !col.containsKey(k)).toList();
         if (!missing.isEmpty()) {
-            throw new IllegalArgumentException("CSV is missing required columns: " + String.join(", ", missing));
+            throw new IllegalArgumentException("File is missing required columns: " + String.join(", ", missing));
         }
         return col;
     }
@@ -229,6 +246,43 @@ public class CompanyImportService {
     private static String cell(List<String> row, Map<String, Integer> col, String key) {
         Integer i = col.get(key);
         return (i == null || i >= row.size() || row.get(i) == null) ? "" : row.get(i).trim();
+    }
+
+    private static boolean isXlsx(byte[] content) {
+        if (content.length < XLSX_MAGIC.length) {
+            return false;
+        }
+        return Arrays.equals(content, 0, XLSX_MAGIC.length, XLSX_MAGIC, 0, XLSX_MAGIC.length);
+    }
+
+    /**
+     * Reads the first sheet of a workbook into the same grid the CSV parser produces. Cells are taken as
+     * the text Excel shows (DataFormatter), so a CUI or phone typed as a number arrives as "18547290" and
+     * not "1.8547290E7"; formulas are evaluated. Rows are walked by index rather than with the sheet's
+     * iterator (which skips empty rows), so a gap in the sheet keeps every later row's reported number
+     * aligned with the row the accountant sees in Excel.
+     */
+    private static List<List<String>> parseXlsx(byte[] content) {
+        try (Workbook wb = WorkbookFactory.create(new ByteArrayInputStream(content))) {
+            Sheet sheet = wb.getSheetAt(0);
+            DataFormatter cells = new DataFormatter(Locale.ROOT);
+            FormulaEvaluator formulas = wb.getCreationHelper().createFormulaEvaluator();
+            List<List<String>> rows = new ArrayList<>();
+            for (int i = 0; i <= sheet.getLastRowNum(); i++) {
+                Row row = sheet.getRow(i);
+                List<String> values = new ArrayList<>();
+                for (int c = 0; row != null && c < row.getLastCellNum(); c++) {
+                    Cell cell = row.getCell(c);
+                    values.add(cell == null ? "" : cells.formatCellValue(cell, formulas).trim());
+                }
+                rows.add(values); // blank rows are kept so row numbers match, then skipped like blank lines
+            }
+            return rows;
+        } catch (IOException | RuntimeException e) {
+            // Password-protected, corrupt, .xls or anything else POI cannot open: one clear 400, not a 500.
+            throw new IllegalArgumentException(
+                    "Could not read the spreadsheet — save it as .xlsx (or CSV) and try again", e);
+        }
     }
 
     /** Split CSV text into rows of fields. Delimiter auto-detected (; or ,); double-quoted fields honoured. */

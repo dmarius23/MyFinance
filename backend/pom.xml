@@ -206,6 +206,13 @@
             <artifactId>pdfbox</artifactId>
             <version>3.0.8</version>
         </dependency>
+
+        <!-- .xlsx reading for the company bulk import (accountants work in Excel). Apache-2.0. -->
+        <dependency>
+            <groupId>org.apache.poi</groupId>
+            <artifactId>poi-ooxml</artifactId>
+            <version>5.5.1</version>
+        </dependency>
     </dependencies>
 
     <dependencyManagement>
